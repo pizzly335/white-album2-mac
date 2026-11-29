@@ -1,0 +1,14 @@
+[package]
+name = "wa2-vm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wa2-formats = { path = "../wa2-formats" }

@@ -1,0 +1,18 @@
+[package]
+name = "wa2-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cpal.workspace = true
+log.workspace = true
+symphonia.workspace = true
+wa2-formats = { path = "../wa2-formats" }
+
+[build-dependencies]
+cc.workspace = true

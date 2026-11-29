@@ -1,0 +1,7 @@
+# BeautifulRust Clippy configuration
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+too-many-arguments-threshold = 8
+type-complexity-threshold = 350

@@ -1,0 +1,46 @@
+# Build & local toolchain overrides
+/target/
+/.cargo/
+
+# Converted local game bundle, extracted discs, and user saves (NEVER commit copyrighted assets)
+/dist/
+/.sc_extracted/
+/.sc_tmp/
+/.disc_staging/
+/Data/
+/Saves/
+/Saves Special/
+engine_tables*.json
+*.exe
+*.EXE
+*.ico
+*.ICO
+
+# Game archives, media, icons, and Windows config/save files anywhere in the tree
+*.w2p
+*.pak
+*.PAK
+*.lac
+*.LAC
+*.sav
+*.SAV
+*.mp4
+*.MP4
+*.asf
+*.ASF
+*.ogg
+*.OGG
+*.tga
+*.TGA
+*.bmp
+*.BMP
+*.bnr
+*.BNR
+*.icns
+*.iconset/
+SYSTEM.ini
+D3D.ini
+
+# macOS & exFAT metadata
+.DS_Store
+._*

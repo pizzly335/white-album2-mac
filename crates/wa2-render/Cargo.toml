@@ -1,0 +1,22 @@
+[package]
+name = "wa2-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+encoding_rs.workspace = true
+fontdue.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+wa2-formats = { path = "../wa2-formats" }
+wa2-vm = { path = "../wa2-vm" }
+
+[build-dependencies]
+cc.workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "wa2-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "white-album-2"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+env_logger.workspace = true
+libc.workspace = true
+log.workspace = true
+winit.workspace = true
+wa2-formats = { path = "../wa2-formats" }
+wa2-vm = { path = "../wa2-vm" }
+wa2-audio = { path = "../wa2-audio" }
+wa2-render = { path = "../wa2-render" }
