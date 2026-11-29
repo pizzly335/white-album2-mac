@@ -1407,8 +1407,11 @@ impl Wa2Renderer {
                     [fb[0], fb[1], fb[2], 1.0],
                     [t, 0.5, 1.0, (amp_bit | 14) as f32],
                 );
-                u.stage_a_xform = [1.0, 1.0, offset_x, 0.0];
-                u.stage_b_xform = [1.0, 1.0, offset_x, 0.0];
+                // The stage-xform offset is a pan (it moves the sampling window, so the texture
+                // moves the opposite way); negate it to place the sprite at `+offset_x` like the
+                // non-fading path below.
+                u.stage_a_xform = [1.0, 1.0, -offset_x, 0.0];
+                u.stage_b_xform = [1.0, 1.0, -offset_x, 0.0];
                 u.tex_sizes = [aw, ah, bw, bh];
                 let bg =
                     self.push_stage_draw(slot, &u, view_a, view_b, &self.white_tex.view, amp_view);
