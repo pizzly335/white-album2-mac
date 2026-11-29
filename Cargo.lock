@@ -2530,6 +2530,7 @@ name = "wa2-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cc",
  "env_logger",
  "libc",
  "log",

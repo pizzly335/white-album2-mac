@@ -21,3 +21,6 @@ wa2-formats = { path = "../wa2-formats" }
 wa2-vm = { path = "../wa2-vm" }
 wa2-audio = { path = "../wa2-audio" }
 wa2-render = { path = "../wa2-render" }
+
+[build-dependencies]
+cc.workspace = true

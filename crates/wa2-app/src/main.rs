@@ -1,14 +1,16 @@
 //! Native Apple Silicon (`aarch64-apple-darwin`) Entry Point for `WHITE ALBUM 2.app`
 //! and `WHITE ALBUM 2 Special Contents.app`.
 
+mod gamepad;
 mod paths;
 mod ui;
 
 use anyhow::Result;
+use gamepad::{Gamepad, PadButton};
 use paths::{file_exists_nonempty, AppEdition, BundlePaths};
 use std::sync::Arc;
 use std::time::Instant;
-use ui::{ModalScreen, TitleSubmenu, UiAction, UiController};
+use ui::{FocusDir, HitRectId, ModalScreen, TitleSubmenu, UiAction, UiController};
 use wa2_audio::Wa2AudioEngine as Wa2Audio;
 use wa2_formats::{
     save::{PcSaveData, PcSysSav, PcSystemIni},
@@ -50,6 +52,7 @@ struct Wa2MacApp {
     modifiers: ModifiersState,
     last_frame: Instant,
     last_wheel_step: Instant,
+    gamepad: Gamepad,
     headless_smoke: bool,
 }
 
@@ -117,6 +120,7 @@ impl Wa2MacApp {
             modifiers: ModifiersState::empty(),
             last_frame: Instant::now(),
             last_wheel_step: Instant::now(),
+            gamepad: Gamepad::default(),
             headless_smoke,
         })
     }
@@ -493,6 +497,275 @@ impl Wa2MacApp {
     }
 }
 
+/// Input actions shared by mouse, keyboard and game controller.
+impl Wa2MacApp {
+    /// Left click / controller ○ on a menu: click at the (virtual) cursor position.
+    fn primary_click(&mut self, event_loop: &ActiveEventLoop) {
+        match self.mode {
+            AppMode::BootLogo => {
+                if self.paths.edition.is_special()
+                    || self.vm.sys_sav.read_sys_flag(202) != 0
+                    || self.vm.sys_sav.read_sys_flag(210) != 0
+                    || self.vm.sys_sav.read_sys_flag(220) != 0
+                    || self.vm.sys_sav.read_sys_flag(0) != 0
+                {
+                    self.enter_boot_opening_or_title();
+                }
+                return;
+            }
+            AppMode::BootOpening => {
+                self.enter_title_screen();
+                return;
+            }
+            AppMode::ScriptMovie { .. } => {
+                self.skip_movie_if_allowed();
+                return;
+            }
+            _ => {}
+        }
+
+        let (vx, vy) = self.ui.cursor_pos;
+        let in_title = self.mode == AppMode::Title;
+        let Some(mut renderer) = self.renderer.take() else {
+            return;
+        };
+        let action = self.ui.handle_left_click(
+            vx,
+            vy,
+            in_title,
+            &self.paths,
+            &mut self.vm,
+            &mut self.audio,
+            &self.vfs,
+            &mut renderer,
+        );
+        self.renderer = Some(renderer);
+        self.handle_ui_action(action, event_loop);
+        if self.mode == AppMode::InGame {
+            self.drain_vm_commands();
+        }
+    }
+
+    /// Right click / controller ×: close a screen, go back, or hide/show the message window.
+    fn secondary_click(&mut self) {
+        if self.ui.modal.is_some() || self.ui.confirm.is_some() {
+            let in_title = self.mode == AppMode::Title;
+            self.ui.close_modal(
+                in_title,
+                &self.paths,
+                &self.vm.prefs,
+                &mut self.audio,
+                &self.vfs,
+            );
+        } else if self.mode == AppMode::Title && self.ui.title_sub != TitleSubmenu::Root {
+            self.ui.navigate_title_back(&mut self.audio, &self.vfs);
+        } else if self.mode == AppMode::InGame {
+            if self.vm.adv_state == AdvState::Hide {
+                self.vm.adv_visible = true;
+                self.vm.adv_state = AdvState::WaitClick;
+            } else if self.vm.adv_visible && self.vm.adv_state == AdvState::WaitClick {
+                self.vm.adv_visible = false;
+                self.vm.adv_state = AdvState::Hide;
+            }
+        }
+    }
+
+    fn skip_movie_if_allowed(&mut self) {
+        if let AppMode::ScriptMovie { can_skip } = self.mode {
+            if can_skip || self.vm.prefs.get("msg_cut_optin") == 1 {
+                self.stop_movie_playback();
+                self.mode = AppMode::InGame;
+                self.step_vm(0.016);
+            }
+        }
+    }
+
+    /// In game with no screen or dialog open on top of the story.
+    fn in_game_idle(&self) -> bool {
+        self.mode == AppMode::InGame && self.ui.modal.is_none() && self.ui.confirm.is_none()
+    }
+
+    fn advance_text(&mut self) {
+        if self.vm.prefs.get("page_voice") == 0
+            && self.vm.adv_state == AdvState::WaitClick
+            && !self.vm.wait_key
+        {
+            self.audio.stop_voice(0, 0.05);
+        }
+        let _ = self.vm.user_advance(&self.vfs);
+        self.drain_vm_commands();
+    }
+
+    fn open_backlog(&mut self) {
+        if !self.vm.backlogs.is_empty() {
+            let scroll = self.vm.backlogs.len().saturating_sub(4);
+            self.ui.modal = Some(ModalScreen::Backlog { scroll });
+        }
+    }
+
+    /// Scroll the open backlog by `delta` entries; scrolling past the newest entry closes it.
+    /// Returns `false` when the backlog isn't open.
+    fn backlog_scroll(&mut self, delta: isize) -> bool {
+        let max_s = self.vm.backlogs.len().saturating_sub(4);
+        let Some(ModalScreen::Backlog { scroll }) = &mut self.ui.modal else {
+            return false;
+        };
+        if delta < 0 {
+            *scroll = scroll.saturating_sub(delta.unsigned_abs());
+        } else if *scroll < max_s {
+            *scroll = (*scroll + delta.unsigned_abs()).min(max_s);
+        } else {
+            self.ui.modal = None;
+        }
+        true
+    }
+
+    fn open_options(&mut self) {
+        self.audio.play_sys_se(&self.vfs, 9212);
+        self.ui.modal = Some(ModalScreen::Options { page: 0 });
+    }
+
+    fn quick_save(&mut self) {
+        if let Some(mut r) = self.renderer.take() {
+            self.ui
+                .perform_save_slot(None, &self.paths, &mut self.vm, &mut r);
+            self.renderer = Some(r);
+        }
+    }
+
+    fn quick_load(&mut self) {
+        if let Some(sav) = ui::read_pc_save_file(&self.paths.quick_save_path()) {
+            self.load_save_state(sav);
+        }
+    }
+
+    fn poll_gamepad(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.window.as_ref().is_some_and(|w| w.has_focus()) {
+            if self.gamepad.reset() {
+                self.vm.ctrl_held_skip = false;
+            }
+            return;
+        }
+        let frame = self.gamepad.poll(Instant::now());
+        if let Some(held) = frame.square_changed {
+            self.vm.ctrl_held_skip = held;
+        }
+        for b in frame.pressed {
+            self.handle_pad_button(b, event_loop);
+        }
+    }
+
+    /// PS3 edition controls: ○ confirm/advance, × hide window/back, △ system menu, □ (hold) skip,
+    /// L1/R1 page switch/backlog, L2 quick save, R2 quick load, START auto, D-pad/stick cursor.
+    fn handle_pad_button(&mut self, b: PadButton, event_loop: &ActiveEventLoop) {
+        let story_idle = self.in_game_idle() && !self.vm.select_showing;
+        match b {
+            PadButton::Circle => self.pad_confirm(event_loop),
+            PadButton::Cross if matches!(self.mode, AppMode::InGame | AppMode::Title) => {
+                self.secondary_click();
+            }
+            PadButton::Triangle if self.in_game_idle() => self.open_options(),
+            PadButton::L1 | PadButton::R1 => {
+                self.pad_page(if b == PadButton::L1 { -1 } else { 1 }, event_loop);
+            }
+            PadButton::L2 if self.in_game_idle() && self.vm.replay_mode == 0 => self.quick_save(),
+            PadButton::R2 if self.in_game_idle() && self.vm.replay_mode == 0 => self.quick_load(),
+            PadButton::Start if self.in_game_idle() => self.vm.auto_mode = !self.vm.auto_mode,
+            PadButton::Up if story_idle => self.open_backlog(),
+            PadButton::Up | PadButton::Down | PadButton::Left | PadButton::Right => {
+                let dir = match b {
+                    PadButton::Up => FocusDir::Up,
+                    PadButton::Down => FocusDir::Down,
+                    PadButton::Left => FocusDir::Left,
+                    _ => FocusDir::Right,
+                };
+                let handled = match dir {
+                    FocusDir::Up => self.backlog_scroll(-1),
+                    FocusDir::Down => self.backlog_scroll(1),
+                    _ => false,
+                };
+                if !handled && !story_idle && matches!(self.mode, AppMode::InGame | AppMode::Title)
+                {
+                    self.ui.move_focus(dir, &mut self.audio, &self.vfs);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// ○: advance the story, or click the focused menu item / choice.
+    fn pad_confirm(&mut self, event_loop: &ActiveEventLoop) {
+        if !matches!(self.mode, AppMode::InGame | AppMode::Title) {
+            self.primary_click(event_loop); // boot logo, opening, script movie
+            return;
+        }
+        if self.in_game_idle() && !self.vm.select_showing {
+            self.advance_text();
+            return;
+        }
+        let in_cg_viewer = matches!(
+            self.ui.modal,
+            Some(ModalScreen::CgGallery {
+                viewer: Some(_),
+                ..
+            })
+        );
+        let hovered = self.ui.hovered;
+        if !in_cg_viewer
+            && hovered
+                .and_then(|h| self.ui.zone_center(|id| id == h))
+                .is_none()
+        {
+            // Nothing focused on this screen yet: the first ○ focuses its first item.
+            self.ui
+                .move_focus(FocusDir::Down, &mut self.audio, &self.vfs);
+        } else {
+            self.primary_click(event_loop);
+        }
+    }
+
+    /// L1 / R1: open the backlog from the story, scroll it by a page, or flip a screen's pages.
+    fn pad_page(&mut self, delta: isize, event_loop: &ActiveEventLoop) {
+        if self.backlog_scroll(delta * 4) {
+            return;
+        }
+        if self.in_game_idle() && !self.vm.select_showing {
+            self.open_backlog();
+            return;
+        }
+        let next = delta > 0;
+        let arrow = self.ui.zone_center(|id| {
+            if next {
+                matches!(
+                    id,
+                    HitRectId::SavePageNext
+                        | HitRectId::CgPageNext
+                        | HitRectId::BgmPageNext
+                        | HitRectId::ScenePageNext
+                )
+            } else {
+                matches!(
+                    id,
+                    HitRectId::SavePagePrev
+                        | HitRectId::CgPagePrev
+                        | HitRectId::BgmPagePrev
+                        | HitRectId::ScenePagePrev
+                )
+            }
+        });
+        let tab = match self.ui.modal {
+            Some(ModalScreen::Options { page }) => page
+                .checked_add_signed(delta)
+                .and_then(|p| self.ui.zone_center(|id| id == HitRectId::OptTab(p))),
+            _ => None,
+        };
+        if let Some((x, y)) = arrow.or(tab) {
+            self.ui.update_hover(x, y, &mut self.audio, &self.vfs);
+            self.primary_click(event_loop);
+        }
+    }
+}
+
 impl ApplicationHandler for Wa2MacApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -558,81 +831,12 @@ impl ApplicationHandler for Wa2MacApp {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } => {
-                match self.mode {
-                    AppMode::BootLogo => {
-                        if self.paths.edition.is_special()
-                            || self.vm.sys_sav.read_sys_flag(202) != 0
-                            || self.vm.sys_sav.read_sys_flag(210) != 0
-                            || self.vm.sys_sav.read_sys_flag(220) != 0
-                            || self.vm.sys_sav.read_sys_flag(0) != 0
-                        {
-                            self.enter_boot_opening_or_title();
-                        }
-                        return;
-                    }
-                    AppMode::BootOpening => {
-                        self.enter_title_screen();
-                        return;
-                    }
-                    AppMode::ScriptMovie { can_skip } => {
-                        if can_skip || self.vm.prefs.get("msg_cut_optin") == 1 {
-                            self.stop_movie_playback();
-                            self.mode = AppMode::InGame;
-                            self.step_vm(0.016);
-                        }
-                        return;
-                    }
-                    _ => {}
-                }
-
-                let (vx, vy) = self.ui.cursor_pos;
-                let in_title = self.mode == AppMode::Title;
-                let Some(mut renderer) = self.renderer.take() else {
-                    return;
-                };
-                let action = self.ui.handle_left_click(
-                    vx,
-                    vy,
-                    in_title,
-                    &self.paths,
-                    &mut self.vm,
-                    &mut self.audio,
-                    &self.vfs,
-                    &mut renderer,
-                );
-                self.renderer = Some(renderer);
-                self.handle_ui_action(action, event_loop);
-                if self.mode == AppMode::InGame {
-                    self.drain_vm_commands();
-                }
-            }
+            } => self.primary_click(event_loop),
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Right,
                 ..
-            } => {
-                if self.ui.modal.is_some() || self.ui.confirm.is_some() {
-                    let in_title = self.mode == AppMode::Title;
-                    self.ui.close_modal(
-                        in_title,
-                        &self.paths,
-                        &self.vm.prefs,
-                        &mut self.audio,
-                        &self.vfs,
-                    );
-                } else if self.mode == AppMode::Title && self.ui.title_sub != TitleSubmenu::Root {
-                    self.ui.navigate_title_back(&mut self.audio, &self.vfs);
-                } else if self.mode == AppMode::InGame {
-                    if self.vm.adv_state == AdvState::Hide {
-                        self.vm.adv_visible = true;
-                        self.vm.adv_state = AdvState::WaitClick;
-                    } else if self.vm.adv_visible && self.vm.adv_state == AdvState::WaitClick {
-                        self.vm.adv_visible = false;
-                        self.vm.adv_state = AdvState::Hide;
-                    }
-                }
-            }
+            } => self.secondary_click(),
             WindowEvent::MouseWheel { delta, .. } => {
                 if self.last_wheel_step.elapsed().as_millis() < 120 {
                     return;
@@ -646,15 +850,7 @@ impl ApplicationHandler for Wa2MacApp {
                 }
                 self.last_wheel_step = Instant::now();
 
-                if let Some(ModalScreen::Backlog { scroll }) = &mut self.ui.modal {
-                    let max_s = self.vm.backlogs.len().saturating_sub(4);
-                    if dy > 0.0 {
-                        *scroll = scroll.saturating_sub(1);
-                    } else if *scroll < max_s {
-                        *scroll += 1;
-                    } else {
-                        self.ui.modal = None;
-                    }
+                if self.backlog_scroll(if dy > 0.0 { -1 } else { 1 }) {
                     return;
                 }
 
@@ -662,18 +858,10 @@ impl ApplicationHandler for Wa2MacApp {
                     && self.ui.modal.is_none()
                     && self.ui.confirm.is_none()
                 {
-                    if dy > 0.0 && !self.vm.backlogs.is_empty() {
-                        let scroll = self.vm.backlogs.len().saturating_sub(4);
-                        self.ui.modal = Some(ModalScreen::Backlog { scroll });
+                    if dy > 0.0 {
+                        self.open_backlog();
                     } else if dy < 0.0 {
-                        if self.vm.prefs.get("page_voice") == 0
-                            && self.vm.adv_state == AdvState::WaitClick
-                            && !self.vm.wait_key
-                        {
-                            self.audio.stop_voice(0, 0.05);
-                        }
-                        let _ = self.vm.user_advance(&self.vfs);
-                        self.drain_vm_commands();
+                        self.advance_text();
                     }
                 }
             }
@@ -728,27 +916,13 @@ impl ApplicationHandler for Wa2MacApp {
                     KeyCode::KeyO | KeyCode::F4 | KeyCode::F10
                         if self.mode == AppMode::InGame && self.ui.modal.is_none() =>
                     {
-                        self.audio.play_sys_se(&self.vfs, 9212);
-                        self.ui.modal = Some(ModalScreen::Options { page: 0 });
+                        self.open_options();
                     }
                     KeyCode::Space | KeyCode::Enter => match self.mode {
                         AppMode::BootLogo | AppMode::BootOpening => self.enter_title_screen(),
-                        AppMode::ScriptMovie { can_skip } => {
-                            if can_skip || self.vm.prefs.get("msg_cut_optin") == 1 {
-                                self.stop_movie_playback();
-                                self.mode = AppMode::InGame;
-                                self.step_vm(0.016);
-                            }
-                        }
+                        AppMode::ScriptMovie { .. } => self.skip_movie_if_allowed(),
                         AppMode::InGame if self.ui.modal.is_none() && self.ui.confirm.is_none() => {
-                            if self.vm.prefs.get("page_voice") == 0
-                                && self.vm.adv_state == AdvState::WaitClick
-                                && !self.vm.wait_key
-                            {
-                                self.audio.stop_voice(0, 0.05);
-                            }
-                            let _ = self.vm.user_advance(&self.vfs);
-                            self.drain_vm_commands();
+                            self.advance_text();
                         }
                         _ => {}
                     },
@@ -761,10 +935,7 @@ impl ApplicationHandler for Wa2MacApp {
                     KeyCode::KeyB | KeyCode::ArrowUp | KeyCode::PageUp
                         if self.mode == AppMode::InGame && self.ui.modal.is_none() =>
                     {
-                        if !self.vm.backlogs.is_empty() {
-                            let scroll = self.vm.backlogs.len().saturating_sub(4);
-                            self.ui.modal = Some(ModalScreen::Backlog { scroll });
-                        }
+                        self.open_backlog();
                     }
                     KeyCode::KeyS | KeyCode::F2
                         if self.mode == AppMode::InGame
@@ -791,25 +962,20 @@ impl ApplicationHandler for Wa2MacApp {
                             && self.ui.modal.is_none()
                             && self.vm.replay_mode == 0 =>
                     {
-                        if let Some(mut r) = self.renderer.take() {
-                            self.ui
-                                .perform_save_slot(None, &self.paths, &mut self.vm, &mut r);
-                            self.renderer = Some(r);
-                        }
+                        self.quick_save();
                     }
                     KeyCode::KeyW | KeyCode::F9
                         if self.mode == AppMode::InGame
                             && self.ui.modal.is_none()
                             && self.vm.replay_mode == 0 =>
                     {
-                        if let Some(sav) = ui::read_pc_save_file(&self.paths.quick_save_path()) {
-                            self.load_save_state(sav);
-                        }
+                        self.quick_load();
                     }
                     _ => {}
                 }
             }
             WindowEvent::RedrawRequested => {
+                self.poll_gamepad(event_loop);
                 self.update_and_render(event_loop);
             }
             _ => {}

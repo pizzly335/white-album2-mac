@@ -70,6 +70,15 @@ pub enum HitRectId {
     VoiceCardBack,
 }
 
+/// Direction for controller focus navigation between hit zones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusDir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
 #[derive(Debug, Clone)]
 pub struct HitZone {
     pub rect: [f32; 4],
@@ -542,6 +551,56 @@ impl UiController {
             }
             self.hovered = next;
         }
+    }
+
+    /// Controller focus: hover the nearest hit zone in `dir` from the hovered one (or the
+    /// top-left zone when nothing is hovered), moving the virtual cursor to its centre so a
+    /// following primary click lands on it.
+    pub fn move_focus(&mut self, dir: FocusDir, audio: &mut Wa2Audio, vfs: &W2pVfs) {
+        let center = |z: &HitZone| (z.rect[0] + z.rect[2] * 0.5, z.rect[1] + z.rect[3] * 0.5);
+        // A slider bar's centre is a value (50%), not a control: focus its −/+ buttons instead.
+        let focusable = |z: &&HitZone| !matches!(z.id, HitRectId::OptSliderBar(_));
+        let current = self
+            .hovered
+            .and_then(|id| self.hit_zones.iter().rev().find(|z| z.id == id));
+        let target = match current {
+            None => self.hit_zones.iter().filter(focusable).min_by(|a, b| {
+                let (ca, cb) = (center(a), center(b));
+                (ca.1, ca.0)
+                    .partial_cmp(&(cb.1, cb.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+            Some(cur) => {
+                let (cx, cy) = center(cur);
+                self.hit_zones
+                    .iter()
+                    .filter(focusable)
+                    .filter(|z| z.id != cur.id)
+                    .filter_map(|z| {
+                        let (dx, dy) = (center(z).0 - cx, center(z).1 - cy);
+                        let (along, across) = match dir {
+                            FocusDir::Up => (-dy, dx.abs()),
+                            FocusDir::Down => (dy, dx.abs()),
+                            FocusDir::Left => (-dx, dy.abs()),
+                            FocusDir::Right => (dx, dy.abs()),
+                        };
+                        (along > 1.0).then_some((along + across * 2.0, z))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, z)| z)
+            }
+        };
+        if let Some((x, y)) = target.map(center) {
+            self.update_hover(x, y, audio, vfs);
+        }
+    }
+
+    /// Centre of the first visible hit zone matching `pred` (used for controller page buttons).
+    pub fn zone_center(&self, pred: impl Fn(HitRectId) -> bool) -> Option<(f32, f32)> {
+        self.hit_zones
+            .iter()
+            .find(|z| pred(z.id))
+            .map(|z| (z.rect[0] + z.rect[2] * 0.5, z.rect[1] + z.rect[3] * 0.5))
     }
 
     pub fn build_ui_draws(
