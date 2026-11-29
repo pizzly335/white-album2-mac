@@ -116,6 +116,23 @@ Saves (`Sys.sav`, `save_00.sav`–`save_99.sav`, `save_Q.sav`) and settings (`SY
 | **`Esc`** | Close modal / return to Title screen |
 | **`Cmd+Q`** | Save persistent state (`Sys.sav` + `SYSTEM.ini`) and quit |
 
+### Game Controller
+
+Any controller macOS recognizes works out of the box over Bluetooth or USB, with no driver: **DualSense (PS5)**, **DualShock 4 (PS4)**, **Xbox**, MFi, **Switch Pro Controller**, and **Joy-Con** (as a pair, or a single Joy-Con held sideways). Buttons follow the **PS3 edition's** layout and are read by physical position, so the right face button confirms, as on Japanese consoles.
+
+| DualSense / DualShock | Switch Pro / Joy-Con | Action |
+| :--- | :--- | :--- |
+| **○** | **A** | Advance text, confirm selection / choice |
+| **×** | **B** | Hide / restore message window, or go back / close screen |
+| **△** | **X** | System menu (Options) |
+| **Hold □** | **Hold Y** | Fast-forward skip |
+| **L1 / R1** | **L / R** | Open Backlog (in menus: switch pages; in the Backlog: scroll a page) |
+| **L2 / R2** | **ZL / ZR** | Quick Save / Quick Load |
+| **OPTIONS** (PS3 `START`) | **+** | Toggle Auto Mode |
+| **D-pad / Left Stick** | **D-pad / Left Stick** | Move the cursor between menu items and choices (`↑` in-game opens the Backlog) |
+
+> Switch 2 controllers (Pro Controller 2, Joy-Con 2) are not supported yet: macOS has no native driver for them.
+
 ---
 
 ## Architecture & Code Style

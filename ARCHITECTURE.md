@@ -80,7 +80,7 @@ Two-pass `1280×720` virtual-canvas renderer targeting Apple's Metal backend (`-
 ---
 
 ### 6. `crates/wa2-app` — Application Loop & Authentic `grp.pak` UI
-`winit` window/input loop (`main.rs`), `.app` bundle path discovery (`paths.rs`), and modular UI screens (`ui/`):
+`winit` window/input loop (`main.rs`), `.app` bundle path discovery (`paths.rs`), game controller input (`gamepad.rs` + `mac_gamepad.m`, polling the native GameController framework each frame and steering menus by moving focus between UI hit zones), and modular UI screens (`ui/`):
 - **`ui/sprites.rs`**: Zero-cost compile-time catalog (`Tex`, `AtlasSlice`, `VButton2`, `RowStrip`, `ColStrip`, `TwoColButtonStrip`, `TabStrip`, `TrackBtn4`, `PageArrows`) mapping descriptive Rust constants (with Japanese UI quotes in doc comments) to `sys_XXXXX.tga` / `tXXXX.tga` assets, backed by an automated `.w2p` TGA existence & pixel-bounds unit test (`verify_all_ui_sprites_exist_and_fit_tga_bounds`).
 - **`ui/title.rs`**: Main Title, Chapter Select (`IC` / `CC` / `Coda`), and Extended Edition Special Content menus (`Mini After`, `Extra Episode`, `Digital Novel`, `Voice Drama`).
 - **`ui/adv.rs`**: In-game ADV message window, novel-mode full-screen frame, animated page-wait cursor, 9-button quick bar, choice bars with read badges, and winter calendar HUD.
