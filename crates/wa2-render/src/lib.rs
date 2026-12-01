@@ -18,7 +18,7 @@ use wa2_formats::{
 };
 use wa2_vm::{text::PositionedGlyph, ActiveChar, Wa2Vm};
 
-use font::{RetinaFontAtlas, Wa2BitmapFont};
+use font::{RetinaFontAtlas, Wa2BitmapFont, Wa2FontFace};
 use gpu::{
     create_lut_tex, create_pixel_gpu_tex, create_rgba_gpu_tex, make_sprite_bind_group,
     make_sprite_pipeline, make_stage_pipeline, tex_bgl_entry, GpuTex, SpriteInstance,
@@ -75,8 +75,8 @@ pub enum UiDrawCmd {
 enum ScreenBatchKey {
     StageRt,
     White,
-    Wa2Glyph,
-    Wa2Shadow,
+    Wa2Glyph(Wa2FontFace),
+    Wa2Shadow(Wa2FontFace),
     FontAtlas,
     VfsTex(String),
     DynTex(String),
@@ -120,7 +120,7 @@ pub struct Wa2Renderer {
     dynamic_textures: HashMap<String, GpuTex>,
     amp_cache: HashMap<String, (wgpu::Texture, wgpu::TextureView)>,
 
-    bitmap_font: Option<Wa2BitmapFont>,
+    bitmap_fonts: [Option<Wa2BitmapFont>; 2],
     bitmap_font_probed: bool,
     font_atlas: RetinaFontAtlas,
     pub weather_sim: WeatherSimulator,
@@ -431,7 +431,7 @@ impl Wa2Renderer {
             tex_lru: VecDeque::with_capacity(256),
             dynamic_textures: HashMap::new(),
             amp_cache: HashMap::new(),
-            bitmap_font: None,
+            bitmap_fonts: [None, None],
             bitmap_font_probed: false,
             font_atlas,
             weather_sim: WeatherSimulator::new(),
@@ -696,23 +696,19 @@ impl Wa2Renderer {
     ) -> Result<()> {
         if !self.bitmap_font_probed {
             self.bitmap_font_probed = true;
-            // Japanese `本体80.tga` (`3200x3840`, `40x40` cells) glyphs span `[4..35]` (`31x31`),
-            // and `袋影80.tga` shadows span `[2..37]` (`35x35`), trilinearly mipmapped.
-            self.bitmap_font = Wa2BitmapFont::try_load_pair(
-                vfs,
-                "本体80.tga",
-                "袋影80.tga",
-                40.0,
-                4.0,
-                31.0,
-                2.0,
-                35.0,
-                &self.device,
-                &self.queue,
-                &self.sprite_bgl,
-                &self.screen_view_buf,
-                &self.sampler_trilinear,
-            );
+            // `本体80` (28px dialogue) and `14pt` (14px ruby) sheet pairs, blitted 1:1 at their
+            // native size like `WA2.exe`, with trilinear mips for any other UI size.
+            for face in Wa2FontFace::ALL {
+                self.bitmap_fonts[face as usize] = Wa2BitmapFont::try_load(
+                    vfs,
+                    face,
+                    &self.device,
+                    &self.queue,
+                    &self.sprite_bgl,
+                    &self.screen_view_buf,
+                    &self.sampler_trilinear,
+                );
+            }
         }
 
         let frame = match self.surface.get_current_texture() {
@@ -1091,19 +1087,23 @@ impl Wa2Renderer {
                             &push_inst,
                         );
                     }
-                    for sh in shadow_batch {
+                    // Same-colour quads composite order-independently, so group by sheet
+                    // to keep one draw call per face.
+                    shadow_batch.sort_by_key(|(face, _)| *face as u8);
+                    glyph_batch.sort_by_key(|(face, _)| *face as u8);
+                    for (face, sh) in shadow_batch {
                         push_inst(
                             &mut all_instances,
                             &mut screen_runs,
-                            ScreenBatchKey::Wa2Shadow,
+                            ScreenBatchKey::Wa2Shadow(face),
                             sh,
                         );
                     }
-                    for gl in glyph_batch {
+                    for (face, gl) in glyph_batch {
                         push_inst(
                             &mut all_instances,
                             &mut screen_runs,
-                            ScreenBatchKey::Wa2Glyph,
+                            ScreenBatchKey::Wa2Glyph(face),
                             gl,
                         );
                     }
@@ -1143,19 +1143,23 @@ impl Wa2Renderer {
                         );
                         cx += adv;
                     }
-                    for sh in shadow_batch {
+                    // Same-colour quads composite order-independently, so group by sheet
+                    // to keep one draw call per face.
+                    shadow_batch.sort_by_key(|(face, _)| *face as u8);
+                    glyph_batch.sort_by_key(|(face, _)| *face as u8);
+                    for (face, sh) in shadow_batch {
                         push_inst(
                             &mut all_instances,
                             &mut screen_runs,
-                            ScreenBatchKey::Wa2Shadow,
+                            ScreenBatchKey::Wa2Shadow(face),
                             sh,
                         );
                     }
-                    for gl in glyph_batch {
+                    for (face, gl) in glyph_batch {
                         push_inst(
                             &mut all_instances,
                             &mut screen_runs,
-                            ScreenBatchKey::Wa2Glyph,
+                            ScreenBatchKey::Wa2Glyph(face),
                             gl,
                         );
                     }
@@ -1271,11 +1275,10 @@ impl Wa2Renderer {
                 let bg_opt = match key {
                     ScreenBatchKey::StageRt => Some(&self.stage_target.bind_group),
                     ScreenBatchKey::White => Some(&self.white_tex.bind_group),
-                    ScreenBatchKey::Wa2Glyph => {
-                        self.bitmap_font.as_ref().map(|bf| &bf.glyph_tex.bind_group)
-                    }
-                    ScreenBatchKey::Wa2Shadow => self
-                        .bitmap_font
+                    ScreenBatchKey::Wa2Glyph(face) => self.bitmap_fonts[*face as usize]
+                        .as_ref()
+                        .map(|bf| &bf.glyph_tex.bind_group),
+                    ScreenBatchKey::Wa2Shadow(face) => self.bitmap_fonts[*face as usize]
                         .as_ref()
                         .map(|bf| &bf.shadow_tex.bind_group),
                     ScreenBatchKey::FontAtlas => Some(&self.font_atlas.gpu_tex.bind_group),
@@ -1531,8 +1534,8 @@ impl Wa2Renderer {
         atlas_serif: bool,
         shadow: bool,
         hi_dpi: f32,
-        shadow_batch: &mut Vec<SpriteInstance>,
-        glyph_batch: &mut Vec<SpriteInstance>,
+        shadow_batch: &mut Vec<(Wa2FontFace, SpriteInstance)>,
+        glyph_batch: &mut Vec<(Wa2FontFace, SpriteInstance)>,
         all_instances: &mut Vec<SpriteInstance>,
         screen_runs: &mut Vec<(ScreenBatchKey, std::ops::Range<u32>)>,
         push_inst: &impl Fn(
@@ -1543,12 +1546,17 @@ impl Wa2Renderer {
         ),
     ) {
         if use_bitmap {
-            if let Some(bf) = self.bitmap_font.as_ref() {
+            let preferred = Wa2FontFace::for_size(size);
+            let faces = [preferred, Wa2FontFace::ALL[1 - preferred as usize]];
+            for face in faces {
+                let Some(bf) = self.bitmap_fonts[face as usize].as_ref() else {
+                    continue;
+                };
                 if let Some((sh, gl)) = bf.glyph_instances(ch, x, y, size, color) {
                     if shadow {
-                        shadow_batch.push(sh);
+                        shadow_batch.push((face, sh));
                     }
-                    glyph_batch.push(gl);
+                    glyph_batch.push((face, gl));
                     return;
                 }
             }

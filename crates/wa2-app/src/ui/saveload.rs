@@ -4,7 +4,8 @@
 //!   + `sys_00015.tga` / `sys_02030.tga` / `sys_02031.tga` Quick-Save Data widget
 //! - `sys_00019.tga` italic cyan bitmap digits (`0123456789/:`), `sc:sys_01016.tga` 37-chapter title sheet,
 //!   `sys_01015.tga` month sheet, full `160x20` `sys_01014.tga` `NEW DATA` badge, `sys_01022.tga` bottom caption
-//!   & page arrows, and `14pt本体.tga` (`fnt.pak`) bitmap font for dialogue previews.
+//!   & page arrows, and the `本体80.tga` (`fnt.pak`) bitmap font (mip-filtered down to `20px`/`16px`)
+//!   for dialogue previews.
 
 use wa2_render::UiDrawCmd;
 
