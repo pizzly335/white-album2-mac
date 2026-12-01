@@ -2,7 +2,7 @@
 
 A clean-room, native macOS (`aarch64-apple-darwin`) visual novel engine for **WHITE ALBUM 2 Extended Edition**, built in Rust with **Metal** (`wgpu`), **CoreAudio** (`cpal` + `AVAssetReader`), and **VideoToolbox** (`AVAssetReader` hardware H.264/AAC decoding).
 
-![Uploading Screenshot 2026-12-01 at 11.31.54.png…]()
+<img width="1392" height="860" alt="Screenshot 2026-12-01 at 11 31 54" src="https://github.com/user-attachments/assets/4bfc44b1-6b7b-42d7-8e11-6d3ce38277db" />
 
 ---
 
