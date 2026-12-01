@@ -74,7 +74,7 @@ Two-pass `1280×720` virtual-canvas renderer targeting Apple's Metal backend (`-
   - Supports `128×128` GPU readback (`capture_128x128_thumbnail`) for Windows-compatible `.sav` thumbnails.
 - **Pass 2 — Letterboxed Screen & UI Batcher (`vs_sprite` / `fs_sprite`)**:
   - Coalesces stage output, `UiDrawCmd` sprites, and typography into minimal instanced draw calls (`SpriteInstance`).
-  - **`font.rs` & `font_map.rs`**: Loads the original `本体80.tga` + `袋影80.tga` (`80`-column × `40×40` cell) bitmap font pair with white-RGB transparent-edge normalization and 3 alpha-weighted `2×2` mip levels (`sampler_trilinear`), indexed in `O(1)` via a compact 26-run algorithmic CP932 table (`7,466` glyphs), falling back to a dynamic `fontdue` Hiragino Retina atlas (`RetinaFontAtlas`) only for unmapped characters.
+  - **`font.rs` & `font_map.rs`**: Loads the original `本体80.tga` + `袋影80.tga` (`40×40` cells, `28px` dialogue) and `14pt本体.tga` + `14pt袋.tga` (`24×24` cells, `14px` ruby) bitmap font pairs, drawn 1:1 at their native size and snapped to the `1280×720` grid like `WA2.exe`, with white-RGB transparent-edge normalization and 3 alpha-weighted `2×2` mip levels (`sampler_trilinear`) for other sizes, indexed in `O(1)` via a compact 26-run algorithmic CP932 table (`7,466` glyphs), falling back to a dynamic `fontdue` Hiragino Retina atlas (`RetinaFontAtlas`) only for unmapped characters.
   - **`video.rs` & `mac_video.m`**: Asynchronous `AVAssetReader` VideoToolbox `BGRA8` frame ring buffer synchronized to the CoreAudio movie sample clock.
 
 ---

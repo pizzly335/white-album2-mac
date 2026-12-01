@@ -9,37 +9,68 @@ use crate::{
     gpu::{create_rgba_mip_gpu_tex, make_sprite_bind_group, GpuTex, SpriteInstance},
 };
 
+/// Outline colour `WA2.exe` passes for ADV/novel text (`0x4be494` = `D3DCOLOR 0xff212e38`).
+const WA2_OUTLINE_RGB: [f32; 3] = [33.0 / 255.0, 46.0 / 255.0, 56.0 / 255.0];
+
+/// Which `fnt.pak` sheet pair a glyph is drawn from.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum Wa2FontFace {
+    /// `本体80.tga` + `袋影80.tga`: `40×40` cells, designed for `28px` dialogue text.
+    Large = 0,
+    /// `14pt本体.tga` + `14pt袋.tga`: `24×24` cells, designed for `14px` ruby (furigana).
+    Small = 1,
+}
+
+impl Wa2FontFace {
+    pub const ALL: [Self; 2] = [Self::Large, Self::Small];
+
+    /// `(glyph sheet, outline sheet, cell px, native text px)`.
+    ///
+    /// `WA2.exe` blits these sheets 1:1 into its fixed `1280×720` render target
+    /// (`D3D.ini`: `mip_map=0`, `RenderTarget=1`, `StrechRect=1`): the ADV text call passes
+    /// size `28` with a `40px` cell, and ruby uses size `14` with the `24px` `14pt` cells.
+    /// Both sheets keep a `4px` margin before the glyph's em box.
+    pub fn sheet(self) -> (&'static str, &'static str, f32, f32) {
+        match self {
+            Self::Large => ("本体80.tga", "袋影80.tga", 40.0, 28.0),
+            Self::Small => ("14pt本体.tga", "14pt袋.tga", 24.0, 14.0),
+        }
+    }
+
+    /// Every `WA2.exe` text call (ADV, novel, backlog, save/load previews) uses the `本体80`
+    /// slot at size `28`; only ruby (size `14`) uses the `14pt` sheet. Smaller labels are the
+    /// `28px` glyphs scaled down (bilinear to 2x, then the -1-biased trilinear mip chain).
+    pub fn for_size(size: f32) -> Self {
+        if size <= 14.5 {
+            Self::Small
+        } else {
+            Self::Large
+        }
+    }
+}
+
 /// Original `WA2.exe` `fnt.pak` bitmap font pair (`本体80.tga`+`袋影80.tga` OR `14pt本体.tga`+`14pt袋.tga`).
 pub(crate) struct Wa2BitmapFont {
     pub glyph_tex: GpuTex,
     pub shadow_tex: GpuTex,
     cell_px: f32,
-    glyph_pad: f32,
-    glyph_dim: f32,
-    shadow_pad: f32,
-    shadow_dim: f32,
+    native_px: f32,
 }
 
+/// Margin between a `fnt.pak` cell's top-left corner and the glyph's em box.
+const CELL_ORIGIN_PAD: f32 = 4.0;
+
 impl Wa2BitmapFont {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Font constructor binds glyph/shadow metrics and wgpu resources"
-    )]
-    pub fn try_load_pair(
+    pub fn try_load(
         vfs: &W2pVfs,
-        glyph_file: &str,
-        shadow_file: &str,
-        cell_px: f32,
-        glyph_pad: f32,
-        glyph_dim: f32,
-        shadow_pad: f32,
-        shadow_dim: f32,
+        face: Wa2FontFace,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         sprite_bgl: &wgpu::BindGroupLayout,
         view_buf: &wgpu::Buffer,
         sampler: &wgpu::Sampler,
     ) -> Option<Self> {
+        let (glyph_file, shadow_file, cell_px, native_px) = face.sheet();
         let g_raw = vfs.read(glyph_file).ok().flatten()?;
         let s_raw = vfs.read(shadow_file).ok().flatten()?;
         let g_img = decode_tga_rgba(&g_raw).ok()?;
@@ -70,14 +101,15 @@ impl Wa2BitmapFont {
             glyph_tex,
             shadow_tex,
             cell_px,
-            glyph_pad,
-            glyph_dim,
-            shadow_pad,
-            shadow_dim,
+            native_px,
         })
     }
 
-    /// Compute `(shadow_inst, glyph_inst)` from the `80`-column `fnt.pak` cell sheet.
+    /// Compute `(shadow_inst, glyph_inst)` from the `80`-column `fnt.pak` cell sheets.
+    ///
+    /// Both sheets share one cell grid, so the outline and the body are drawn with the
+    /// same quad. At the sheet's native size the quad maps one texel to one virtual
+    /// pixel and is snapped to the `1280×720` grid, exactly like `WA2.exe`'s blits.
     #[inline]
     pub fn glyph_instances(
         &self,
@@ -93,29 +125,37 @@ impl Wa2BitmapFont {
         let pos = lookup_wa2_glyph(ch)? as u32;
         let col = (pos % 80) as f32;
         let row = (pos / 80) as f32;
-        let (gw, gh) = (self.glyph_tex.width as f32, self.glyph_tex.height as f32);
-        let (sw, sh) = (self.shadow_tex.width as f32, self.shadow_tex.height as f32);
 
-        let pad = size * ((self.glyph_pad - self.shadow_pad) / self.glyph_dim);
-        let s_dim = size * (self.shadow_dim / self.glyph_dim);
+        let scale = size / self.native_px;
+        let mut ox = x - CELL_ORIGIN_PAD * scale;
+        let mut oy = y - CELL_ORIGIN_PAD * scale;
+        if (scale - 1.0).abs() < 1e-3 {
+            ox = ox.round();
+            oy = oy.round();
+        }
+        let dim = self.cell_px * scale;
+        let uv = |tex: &GpuTex| {
+            let (w, h) = (tex.width as f32, tex.height as f32);
+            [
+                col * self.cell_px / w,
+                row * self.cell_px / h,
+                self.cell_px / w,
+                self.cell_px / h,
+            ]
+        };
         let shadow = SpriteInstance {
-            dst_rect: [x - pad, y - pad, s_dim, s_dim],
-            uv_rect: [
-                (col * self.cell_px + self.shadow_pad) / sw,
-                (row * self.cell_px + self.shadow_pad) / sh,
-                self.shadow_dim / sw,
-                self.shadow_dim / sh,
+            dst_rect: [ox, oy, dim, dim],
+            uv_rect: uv(&self.shadow_tex),
+            color: [
+                WA2_OUTLINE_RGB[0],
+                WA2_OUTLINE_RGB[1],
+                WA2_OUTLINE_RGB[2],
+                color[3],
             ],
-            color: [0.10, 0.13, 0.18, color[3] * 0.92],
         };
         let glyph = SpriteInstance {
-            dst_rect: [x, y, size, size],
-            uv_rect: [
-                (col * self.cell_px + self.glyph_pad) / gw,
-                (row * self.cell_px + self.glyph_pad) / gh,
-                self.glyph_dim / gw,
-                self.glyph_dim / gh,
-            ],
+            dst_rect: [ox, oy, dim, dim],
+            uv_rect: uv(&self.glyph_tex),
             color,
         };
         Some((shadow, glyph))

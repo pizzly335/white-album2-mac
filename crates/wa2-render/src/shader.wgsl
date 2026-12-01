@@ -223,6 +223,9 @@ fn vs_sprite(in: SpriteVsIn) -> SpriteVsOut {
 
 @fragment
 fn fs_sprite(in: SpriteVsOut) -> @location(0) vec4<f32> {
-    let t = textureSampleLevel(tex_ui, samp_ui, in.uv, 0.0);
+    // Implicit-LOD sample biased by -1: mipmapped `fnt.pak` sheets stay on the sharp base level
+    // (plain bilinear, like `WA2.exe`'s `mip_map=0`) down to 2x minification and only blend in
+    // pre-filtered levels beyond that. Every other UI texture has a single level (no-op).
+    let t = textureSampleBias(tex_ui, samp_ui, in.uv, -1.0);
     return vec4<f32>(clamp(t.rgb * in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), t.a * in.color.a);
 }
